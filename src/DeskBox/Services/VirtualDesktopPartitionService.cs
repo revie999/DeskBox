@@ -376,7 +376,7 @@ public static class VirtualDesktopPartitionService
                 MappedFolderPath = widget.MappedFolderPath,
                 IsDisabled = widget.IsDisabled,
                 Metadata = widget.Metadata is null
-                    ? null
+                    ? []
                     : new Dictionary<string, string>(widget.Metadata, StringComparer.Ordinal)
             });
         }

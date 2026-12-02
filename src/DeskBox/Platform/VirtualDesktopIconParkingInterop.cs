@@ -190,43 +190,45 @@ internal static unsafe partial class VirtualDesktopIconParkingInterop
             return;
         }
 
-        CancellationToken token;
+        var cts = new CancellationTokenSource();
+        CancellationToken token = cts.Token;
         lock (s_debounceGate)
         {
-            s_debounceCts?.Cancel();
-            s_debounceCts?.Dispose();
-            s_debounceCts = new CancellationTokenSource();
-            token = s_debounceCts.Token;
+            try { s_debounceCts?.Cancel(); } catch (ObjectDisposedException) { }
+            s_debounceCts = cts;
         }
 
-        _ = Task.Run(async () =>
+        _ = Task.Run(() =>
         {
-            try
+            using (cts)
             {
-                if (delayMs > 0)
+                try
                 {
-                    await Task.Delay(delayMs, token).ConfigureAwait(false);
-                }
+                    if (delayMs > 0 && token.WaitHandle.WaitOne(delayMs))
+                    {
+                        return;
+                    }
 
-                if (token.IsCancellationRequested)
+                    if (token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    IReadOnlyCollection<string> desiredPaths = desiredPathsProvider();
+                    if (token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    SyncParkedIcons(desiredPaths);
+                }
+                catch (ObjectDisposedException)
                 {
-                    return;
                 }
-
-                IReadOnlyCollection<string> desiredPaths = desiredPathsProvider();
-                if (token.IsCancellationRequested)
+                catch (Exception ex)
                 {
-                    return;
+                    App.LogVerbose($"[VirtualDesktopParking] Debounced sync skipped: {ex.Message}");
                 }
-
-                SyncParkedIcons(desiredPaths);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (Exception ex)
-            {
-                App.LogVerbose($"[VirtualDesktopParking] Debounced sync skipped: {ex.Message}");
             }
         });
     }
@@ -235,8 +237,7 @@ internal static unsafe partial class VirtualDesktopIconParkingInterop
     {
         lock (s_debounceGate)
         {
-            s_debounceCts?.Cancel();
-            s_debounceCts?.Dispose();
+            try { s_debounceCts?.Cancel(); } catch (ObjectDisposedException) { }
             s_debounceCts = null;
         }
     }
