@@ -7261,6 +7261,8 @@ public partial class App : Application
 
     private async Task ShutdownApplicationAsync()
     {
+        VirtualDesktopPartitionService.RestoreNativeDesktopIconsOnExit(
+            SettingsService?.Settings.WidgetLayout.Widgets);
         // Recorded first so a death anywhere inside teardown still reads as
         // an intentional exit on the next launch (storm-guard semantics).
         _startupSessionLedger?.MarkCleanExit();

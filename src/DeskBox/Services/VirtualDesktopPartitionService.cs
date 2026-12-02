@@ -1,4 +1,5 @@
 using DeskBox.Models;
+using DeskBox.Platform;
 using Microsoft.UI.Xaml.Controls;
 
 namespace DeskBox.Services;
@@ -13,6 +14,7 @@ public static class VirtualDesktopPartitionService
 {
     public const string BucketMetadataKey = "virtualDesktopBucket";
     public const string PinnedPathsMetadataKey = "virtualDesktopPinnedPaths";
+    public const string HideNativeIconsMetadataKey = "virtualDesktopHideNativeIcons";
 
     public const string BucketFolders = "Folders";
     public const string BucketShortcuts = DesktopOrganizationCategoryIds.Shortcuts;
@@ -23,6 +25,12 @@ public static class VirtualDesktopPartitionService
     public const string BucketPackages = DesktopOrganizationCategoryIds.Packages;
     public const string BucketOther = DesktopOrganizationCategoryIds.Other;
     public const string BucketCustom = "Custom";
+
+    private const uint WmCommand = 0x0111;
+    private static readonly UIntPtr ToggleDesktopIconsCommand = (UIntPtr)0x7402;
+    private const uint SmtoAbortIfHung = 0x0002;
+
+    private static bool s_hidNativeDesktopIconsForSession;
 
     public static readonly IReadOnlyList<string> AutoBucketOrder =
     [
@@ -82,10 +90,200 @@ public static class VirtualDesktopPartitionService
             ? "新建虚拟桌面格子"
             : "New Virtual Desktop Box";
 
+    public static string GetCreateCustomBoxLabel(LocalizationService? localization) =>
+        IsChineseUi(localization)
+            ? "新建自定义虚拟格子"
+            : "New Custom Virtual Box";
+
+    public static string GetToggleDesktopIconsLabel(LocalizationService? localization)
+    {
+        bool zh = IsChineseUi(localization);
+        bool visible = AreNativeDesktopIconsVisible();
+        return visible
+            ? (zh ? "隐藏系统桌面图标" : "Hide Native Desktop Icons")
+            : (zh ? "恢复显示系统桌面图标" : "Restore Native Desktop Icons");
+    }
+
+    public static string GetDissolveAllLabel(LocalizationService? localization) =>
+        IsChineseUi(localization)
+            ? "解散全部虚拟格子（恢复原桌面）"
+            : "Dissolve Virtual Boxes (Restore Desktop)";
+
     public static string GetBucketMenuTitle(LocalizationService? localization) =>
         IsChineseUi(localization)
             ? "虚拟桌面分类"
             : "Virtual Desktop Category";
+
+    public static string GetMoveToVirtualBoxLabel(LocalizationService? localization) =>
+        IsChineseUi(localization)
+            ? "虚拟移至其他格子"
+            : "Move Virtually To Box";
+
+    public static string GetMoveToNewCustomBoxLabel(LocalizationService? localization) =>
+        IsChineseUi(localization)
+            ? "新建自定义虚拟盒并移入"
+            : "New Custom Virtual Box & Move Here";
+
+    // ── Native Windows Desktop Icon Visibility (No DLL Injection) ──────────
+
+    private static (IntPtr DefView, IntPtr ListView) FindDesktopIconWindows()
+    {
+        IntPtr progman = Win32Helper.FindWindow("Progman", null);
+        IntPtr defView = FindDefViewChild(progman);
+        if (defView == IntPtr.Zero)
+        {
+            Win32Helper.EnumWindows((hWnd, _) =>
+            {
+                IntPtr candidate = FindDefViewChild(hWnd);
+                if (candidate != IntPtr.Zero)
+                {
+                    defView = candidate;
+                    return false;
+                }
+
+                return true;
+            }, IntPtr.Zero);
+        }
+
+        if (defView == IntPtr.Zero)
+        {
+            return (IntPtr.Zero, IntPtr.Zero);
+        }
+
+        IntPtr listView = Win32Helper.FindWindowEx(defView, IntPtr.Zero, "SysListView32", null);
+        return (defView, listView);
+    }
+
+    private static IntPtr FindDefViewChild(IntPtr hostHwnd)
+    {
+        if (hostHwnd == IntPtr.Zero)
+        {
+            return IntPtr.Zero;
+        }
+
+        IntPtr direct = Win32Helper.FindWindowEx(hostHwnd, IntPtr.Zero, "SHELLDLL_DefView", null);
+        if (direct != IntPtr.Zero)
+        {
+            return direct;
+        }
+
+        IntPtr childWorker = Win32Helper.FindWindowEx(hostHwnd, IntPtr.Zero, "WorkerW", null);
+        while (childWorker != IntPtr.Zero)
+        {
+            IntPtr nested = Win32Helper.FindWindowEx(childWorker, IntPtr.Zero, "SHELLDLL_DefView", null);
+            if (nested != IntPtr.Zero)
+            {
+                return nested;
+            }
+
+            childWorker = Win32Helper.FindWindowEx(hostHwnd, childWorker, "WorkerW", null);
+        }
+
+        return IntPtr.Zero;
+    }
+
+    public static bool AreNativeDesktopIconsVisible()
+    {
+        try
+        {
+            (_, IntPtr listView) = FindDesktopIconWindows();
+            return listView != IntPtr.Zero && Win32Helper.IsWindowVisible(listView);
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    public static bool SetNativeDesktopIconsVisible(bool visible, bool trackForSessionRestore = false)
+    {
+        try
+        {
+            (IntPtr defView, IntPtr listView) = FindDesktopIconWindows();
+            if (defView == IntPtr.Zero || listView == IntPtr.Zero)
+            {
+                return false;
+            }
+
+            bool currentlyVisible = Win32Helper.IsWindowVisible(listView);
+            if (currentlyVisible == visible)
+            {
+                if (!visible && trackForSessionRestore)
+                {
+                    s_hidNativeDesktopIconsForSession = true;
+                }
+                else if (visible)
+                {
+                    s_hidNativeDesktopIconsForSession = false;
+                }
+
+                return true;
+            }
+
+            Win32Helper.SendMessageTimeout(
+                defView,
+                WmCommand,
+                ToggleDesktopIconsCommand,
+                IntPtr.Zero,
+                SmtoAbortIfHung,
+                1000,
+                out _);
+
+            if (!visible && trackForSessionRestore)
+            {
+                s_hidNativeDesktopIconsForSession = true;
+            }
+            else if (visible)
+            {
+                s_hidNativeDesktopIconsForSession = false;
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static void ToggleNativeDesktopIconsVisible()
+    {
+        bool currentlyVisible = AreNativeDesktopIconsVisible();
+        SetNativeDesktopIconsVisible(!currentlyVisible, trackForSessionRestore: currentlyVisible);
+    }
+
+    public static void RestoreNativeDesktopIconsOnExit(IReadOnlyList<WidgetConfig>? allWidgets = null)
+    {
+        bool shouldRestore = s_hidNativeDesktopIconsForSession ||
+            (allWidgets is not null && HasAnyVirtualWidgetRequestingHiddenIcons(allWidgets));
+        if (shouldRestore)
+        {
+            SetNativeDesktopIconsVisible(visible: true, trackForSessionRestore: false);
+        }
+    }
+
+    public static bool HasAnyVirtualWidgetRequestingHiddenIcons(IReadOnlyList<WidgetConfig> allWidgets) =>
+        allWidgets.Any(w =>
+            !w.IsDisabled &&
+            IsVirtualDesktopWidget(w) &&
+            w.Metadata is not null &&
+            w.Metadata.TryGetValue(HideNativeIconsMetadataKey, out string? flag) &&
+            string.Equals(flag, "true", StringComparison.OrdinalIgnoreCase));
+
+    public static void SetHideNativeIconsFlag(WidgetConfig config, bool hide)
+    {
+        config.Metadata ??= [];
+        if (hide)
+        {
+            config.Metadata[HideNativeIconsMetadataKey] = "true";
+        }
+        else
+        {
+            config.Metadata.Remove(HideNativeIconsMetadataKey);
+        }
+    }
+
+    // ── Virtual Bucket & Pinned Mapping Metadata ───────────────────────────
 
     public static string? GetBucket(WidgetConfig? config)
     {
@@ -127,6 +325,7 @@ public static class VirtualDesktopPartitionService
         {
             config.Metadata.Remove(BucketMetadataKey);
             config.Metadata.Remove(PinnedPathsMetadataKey);
+            config.Metadata.Remove(HideNativeIconsMetadataKey);
             return;
         }
 
@@ -398,6 +597,8 @@ public static class VirtualDesktopPartitionService
         return ordered;
     }
 
+    // ── WinUI 3 Menu Builders ──────────────────────────────────────────────
+
     public static MenuFlyoutSubItem BuildVirtualCategoryMenuSubItem(
         WidgetConfig config,
         LocalizationService localization,
@@ -444,6 +645,59 @@ public static class VirtualDesktopPartitionService
             clearPinnedItem.Click += (_, _) => onClearPinned();
             sub.Items.Add(clearPinnedItem);
         }
+
+        return sub;
+    }
+
+    public static MenuFlyoutSubItem? BuildMoveToVirtualBoxSubItem(
+        WidgetConfig currentWidget,
+        IReadOnlyList<WidgetConfig> allWidgets,
+        LocalizationService localization,
+        Action<string> onMoveToWidgetId,
+        Action onMoveToNewCustomBox)
+    {
+        if (!IsVirtualDesktopWidget(currentWidget))
+        {
+            return null;
+        }
+
+        var sub = new MenuFlyoutSubItem
+        {
+            Text = GetMoveToVirtualBoxLabel(localization),
+            Icon = new FontIcon { Glyph = "\uE8AB" }
+        };
+
+        WidgetConfig[] targets = allWidgets
+            .Where(w =>
+                !w.IsDisabled &&
+                !string.Equals(w.Id, currentWidget.Id, StringComparison.Ordinal) &&
+                IsVirtualDesktopWidget(w))
+            .ToArray();
+
+        foreach (WidgetConfig target in targets)
+        {
+            string capturedId = target.Id;
+            var item = new MenuFlyoutItem
+            {
+                Text = target.Name,
+                Icon = new FontIcon { Glyph = "\uE8B7" }
+            };
+            item.Click += (_, _) => onMoveToWidgetId(capturedId);
+            sub.Items.Add(item);
+        }
+
+        if (targets.Length > 0)
+        {
+            sub.Items.Add(new MenuFlyoutSeparator());
+        }
+
+        var createAndMove = new MenuFlyoutItem
+        {
+            Text = GetMoveToNewCustomBoxLabel(localization),
+            Icon = new FontIcon { Glyph = "\uE710" }
+        };
+        createAndMove.Click += (_, _) => onMoveToNewCustomBox();
+        sub.Items.Add(createAndMove);
 
         return sub;
     }

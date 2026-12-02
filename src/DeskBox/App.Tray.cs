@@ -30,6 +30,9 @@ public partial class App
     private const int TrayCommandExit = 7;
     private const int TrayCommandGlobalSearch = 9;
     private const int TrayCommandVirtualOrganizeDesktop = 10;
+    private const int TrayCommandNewVirtualCustomBox = 11;
+    private const int TrayCommandToggleNativeDesktopIcons = 12;
+    private const int TrayCommandDissolveVirtualBoxes = 13;
     private const int TrayCommandCreateWidgetFirst = 100;
 
     internal IntPtr TrayHostWindowHandle => _trayHost?.WindowHandle ?? IntPtr.Zero;
@@ -219,7 +222,35 @@ public partial class App
                 {
                     await WidgetManager.OrganizeDesktopVirtuallyAsync();
                 }
-            }));
+            }),
+            () => RunTrayMenuActionAsync(async () =>
+            {
+                if (WidgetManager is not null)
+                {
+                    await WidgetManager.CreateVirtualDesktopWidgetAsync(
+                        VirtualDesktopPartitionService.BucketCustom);
+                }
+            }),
+            () => RunTrayMenuActionAsync(async () =>
+            {
+                if (WidgetManager is not null)
+                {
+                    await WidgetManager.ToggleNativeDesktopIconsForVirtualModeAsync();
+                }
+                else
+                {
+                    VirtualDesktopPartitionService.ToggleNativeDesktopIconsVisible();
+                }
+            }),
+            WidgetManager?.HasAnyVirtualDesktopWidget() == true
+                ? () => RunTrayMenuActionAsync(async () =>
+                {
+                    if (WidgetManager is not null)
+                    {
+                        await WidgetManager.DissolveAllVirtualDesktopWidgetsAsync();
+                    }
+                })
+                : null);
     }
 
     internal static IReadOnlyList<NativeTrayMenuEntry> BuildTrayMenuEntriesCore(
@@ -236,9 +267,12 @@ public partial class App
         Func<Task> onOpenSettings,
         Func<Task> onExit,
         Func<Task>? onOpenGlobalSearch = null,
-        Func<Task>? onOrganizeDesktopVirtually = null)
+        Func<Task>? onOrganizeDesktopVirtually = null,
+        Func<Task>? onCreateCustomVirtualBox = null,
+        Func<Task>? onToggleNativeDesktopIcons = null,
+        Func<Task>? onDissolveVirtualBoxes = null)
     {
-        var entries = new List<NativeTrayMenuEntry>(19)
+        var entries = new List<NativeTrayMenuEntry>(22)
         {
             NativeTrayMenuEntry.Item(
                 TrayCommandOrganizeDesktop,
@@ -255,6 +289,33 @@ public partial class App
                 "\uE8A9",
                 canCreateWidget,
                 onOrganizeDesktopVirtually));
+        }
+        if (onCreateCustomVirtualBox is not null)
+        {
+            entries.Add(NativeTrayMenuEntry.Item(
+                TrayCommandNewVirtualCustomBox,
+                VirtualDesktopPartitionService.GetCreateCustomBoxLabel(localization),
+                "\uE8F4",
+                canCreateWidget,
+                onCreateCustomVirtualBox));
+        }
+        if (onToggleNativeDesktopIcons is not null)
+        {
+            entries.Add(NativeTrayMenuEntry.Item(
+                TrayCommandToggleNativeDesktopIcons,
+                VirtualDesktopPartitionService.GetToggleDesktopIconsLabel(localization),
+                "\uE7B3",
+                isEnabled: true,
+                onToggleNativeDesktopIcons));
+        }
+        if (onDissolveVirtualBoxes is not null)
+        {
+            entries.Add(NativeTrayMenuEntry.Item(
+                TrayCommandDissolveVirtualBoxes,
+                VirtualDesktopPartitionService.GetDissolveAllLabel(localization),
+                "\uE777",
+                canCreateWidget,
+                onDissolveVirtualBoxes));
         }
         if (onOpenGlobalSearch is not null)
         {

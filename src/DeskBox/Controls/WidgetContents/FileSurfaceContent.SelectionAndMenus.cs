@@ -566,15 +566,66 @@ public sealed partial class FileSurfaceContent
 
     private MenuFlyout CreateItemFlyout(WidgetItem item)
     {
-        return FileItemMenuBuilder.CreateItemFlyout(
+        MenuFlyout flyout = FileItemMenuBuilder.CreateItemFlyout(
             item,
             CreateFileItemMenuActions());
+        AppendVirtualDesktopMoveMenu(flyout, [item]);
+        return flyout;
     }
 
     private MenuFlyout CreateMultiSelectionFlyout()
     {
-        return FileItemMenuBuilder.CreateMultiSelectionFlyout(
+        MenuFlyout flyout = FileItemMenuBuilder.CreateMultiSelectionFlyout(
             CreateFileItemMenuActions());
+        AppendVirtualDesktopMoveMenu(flyout, GetSelectedItems());
+        return flyout;
+    }
+
+    private void AppendVirtualDesktopMoveMenu(
+        MenuFlyout flyout,
+        IReadOnlyList<WidgetItem> targetItems)
+    {
+        if (!ViewModel.IsVirtualDesktopPartitionAtRoot ||
+            targetItems.Count == 0)
+        {
+            return;
+        }
+
+        string[] paths = targetItems
+            .Where(static item => item is not WidgetStackItem && !string.IsNullOrWhiteSpace(item.Path))
+            .Select(static item => item.Path)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (paths.Length == 0)
+        {
+            return;
+        }
+
+        MenuFlyoutSubItem? moveSub = VirtualDesktopPartitionService.BuildMoveToVirtualBoxSubItem(
+            ViewModel.Config,
+            _settingsService.Settings.WidgetLayout.Widgets,
+            _localizationService,
+            targetWidgetId =>
+            {
+                if (App.Current?.WidgetManager is { } manager)
+                {
+                    _ = manager.MoveItemsVirtuallyToWidgetAsync(targetWidgetId, paths);
+                }
+            },
+            () =>
+            {
+                if (App.Current?.WidgetManager is { } manager)
+                {
+                    _ = manager.CreateCustomVirtualBoxAndMoveItemsAsync(paths);
+                }
+            });
+        if (moveSub is null)
+        {
+            return;
+        }
+
+        flyout.Items.Add(new MenuFlyoutSeparator());
+        flyout.Items.Add(moveSub);
     }
 
     private FileItemMenuActions CreateFileItemMenuActions()
@@ -1458,6 +1509,53 @@ public sealed partial class FileSurfaceContent
             }
         };
         flyout.Items.Add(openFolder);
+
+        if (VirtualDesktopPartitionService.IsVirtualDesktopWidget(ViewModel.Config) ||
+            VirtualDesktopPartitionService.IsMappedToDesktop(ViewModel.Config))
+        {
+            flyout.Items.Add(new MenuFlyoutSeparator());
+            flyout.Items.Add(
+                VirtualDesktopPartitionService.BuildVirtualCategoryMenuSubItem(
+                    ViewModel.Config,
+                    _localizationService,
+                    bucketId =>
+                    {
+                        VirtualDesktopPartitionService.SetBucket(ViewModel.Config, bucketId);
+                        _settingsService.UpdateWidget(ViewModel.Config);
+                        _ = _settingsService.SaveAsync();
+                        _ = ViewModel.RefreshFolderContentsAsync();
+                        if (App.Current?.WidgetManager is { } manager)
+                        {
+                            _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: ViewModel.Config.Id);
+                        }
+                    },
+                    () =>
+                    {
+                        VirtualDesktopPartitionService.ClearPinnedPaths(ViewModel.Config);
+                        _settingsService.UpdateWidget(ViewModel.Config);
+                        _ = _settingsService.SaveAsync();
+                        _ = ViewModel.RefreshFolderContentsAsync();
+                        if (App.Current?.WidgetManager is { } manager)
+                        {
+                            _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: ViewModel.Config.Id);
+                        }
+                    }));
+
+            var newVirtualBoxItem = new MenuFlyoutItem
+            {
+                Text = VirtualDesktopPartitionService.GetCreateCustomBoxLabel(_localizationService),
+                Icon = new FontIcon { Glyph = "\uE8F4" }
+            };
+            newVirtualBoxItem.Click += (_, _) =>
+            {
+                if (App.Current?.WidgetManager is { } manager)
+                {
+                    _ = manager.CreateVirtualDesktopWidgetAsync(
+                        VirtualDesktopPartitionService.BucketCustom);
+                }
+            };
+            flyout.Items.Add(newVirtualBoxItem);
+        }
 
         if (hostItems.CloseWidgetItem is not null)
         {
