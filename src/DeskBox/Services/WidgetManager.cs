@@ -914,13 +914,23 @@ public sealed partial class WidgetManager
         // multiple independently configured instances.
         DeduplicateFeatureWidgets();
         NormalizeWidgetGroupsForRuntime();
+        // Migrate legacy v2 global-hide flag cleanly to Route B selective icon parking:
+        // keep native desktop visible so "This PC / Recycle Bin" stay on the bare desktop.
         if (VirtualDesktopPartitionService.HasAnyVirtualWidgetRequestingHiddenIcons(
                 _settingsService.Settings.WidgetLayout.Widgets))
         {
+            foreach (WidgetConfig w in _settingsService.Settings.WidgetLayout.Widgets)
+            {
+                VirtualDesktopPartitionService.SetHideNativeIconsFlag(w, false);
+            }
+
             VirtualDesktopPartitionService.SetNativeDesktopIconsVisible(
-                visible: false,
-                trackForSessionRestore: true);
+                visible: true,
+                trackForSessionRestore: false);
+            _settingsService.SaveDebounced(notifySubscribers: false);
         }
+
+        ScheduleSyncVirtualDesktopParkedIcons(delayMs: 450);
         // Deep review R17 (G3 audit): topology dictionary mutations run under
         // the graph gate — the settings-host snapshot apply swaps the whole
         // graph under the same lock, and an ungated write lands on an
@@ -1230,17 +1240,29 @@ public sealed partial class WidgetManager
             !IsDeleted(w.Id) &&
             VirtualDesktopPartitionService.IsVirtualDesktopWidget(w));
 
+    public void ScheduleSyncVirtualDesktopParkedIcons(int delayMs = 220)
+    {
+        VirtualDesktopPartitionService.ScheduleSyncNativeDesktopIconParking(
+            _settingsService.Settings.WidgetLayout.Widgets,
+            IsDeleted,
+            delayMs);
+    }
+
     public async Task<WidgetConfig> CreateVirtualDesktopWidgetAsync(
         string bucketId,
         string? customName = null,
         IEnumerable<string>? initialPinnedPaths = null,
         bool hideNativeIcons = false)
     {
+        _ = hideNativeIcons;
         var (userDesktop, _) = FileService.GetDesktopPaths();
         string normalizedDesktop = Path.TrimEndingDirectorySeparator(Path.GetFullPath(userDesktop));
         string displayName = string.IsNullOrWhiteSpace(customName)
             ? VirtualDesktopPartitionService.GetBucketDisplayName(bucketId, _localizationService)
             : customName.Trim();
+
+        HashSet<string> existingReleased = VirtualDesktopPartitionService.GetAllReleasedPaths(
+            _settingsService.Settings.WidgetLayout.Widgets);
 
         var config = new WidgetConfig
         {
@@ -1254,11 +1276,9 @@ public sealed partial class WidgetManager
             Height = _settingsService.Settings.WidgetShell.DefaultWidgetHeight
         };
         VirtualDesktopPartitionService.SetBucket(config, bucketId);
-        if (hideNativeIcons ||
-            VirtualDesktopPartitionService.HasAnyVirtualWidgetRequestingHiddenIcons(
-                _settingsService.Settings.WidgetLayout.Widgets))
+        if (existingReleased.Count > 0)
         {
-            VirtualDesktopPartitionService.SetHideNativeIconsFlag(config, true);
+            VirtualDesktopPartitionService.SetReleasedPaths(config, existingReleased);
         }
 
         ApplyNewWidgetPlacement(config);
@@ -1276,6 +1296,7 @@ public sealed partial class WidgetManager
 
         await CreateWidgetFromConfigAsync(config, revealAfterCreate: true);
         await RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: config.Id);
+        ScheduleSyncVirtualDesktopParkedIcons(delayMs: 120);
         return config;
     }
 
@@ -1301,6 +1322,23 @@ public sealed partial class WidgetManager
             paths);
         await _settingsService.SaveAsync();
         await RefreshAllVirtualDesktopWidgetsAsync();
+        ScheduleSyncVirtualDesktopParkedIcons(delayMs: 80);
+    }
+
+    public async Task ReleaseItemsToNativeDesktopAsync(IEnumerable<string> paths)
+    {
+        if (!HasUiThreadAccess())
+        {
+            await RunOnUiThreadAsync(() => ReleaseItemsToNativeDesktopAsync(paths));
+            return;
+        }
+
+        VirtualDesktopPartitionService.ReleasePathsToDesktop(
+            _settingsService.Settings.WidgetLayout.Widgets,
+            paths);
+        await _settingsService.SaveAsync();
+        await RefreshAllVirtualDesktopWidgetsAsync();
+        ScheduleSyncVirtualDesktopParkedIcons(delayMs: 40);
     }
 
     public async Task CreateCustomVirtualBoxAndMoveItemsAsync(IEnumerable<string> paths)
@@ -1355,6 +1393,7 @@ public sealed partial class WidgetManager
             await RemoveWidgetAsync(widgetId, WidgetRemovalAction.RemoveWidgetOnly);
         }
 
+        await Task.Run(() => VirtualDesktopPartitionService.RestoreAllSelectivelyParkedIcons());
         VirtualDesktopPartitionService.SetNativeDesktopIconsVisible(
             visible: true,
             trackForSessionRestore: false);
@@ -1371,6 +1410,12 @@ public sealed partial class WidgetManager
             });
             return count;
         }
+
+        // Route B: keep native Windows desktop visible so Shell items ("This PC", "Recycle Bin")
+        // remain naturally on the desktop while only organized files/folders are parked off-screen.
+        VirtualDesktopPartitionService.SetNativeDesktopIconsVisible(
+            visible: true,
+            trackForSessionRestore: false);
 
         var (userDesktop, publicDesktop) = FileService.GetDesktopPaths();
         FolderEnumerationResult userResult = await Task.Run(() =>
@@ -1392,10 +1437,14 @@ public sealed partial class WidgetManager
                 loadIcons: false,
                 loadFolderItemCounts: false));
 
+        HashSet<string> releasedPaths = VirtualDesktopPartitionService.GetAllReleasedPaths(
+            _settingsService.Settings.WidgetLayout.Widgets);
+
         List<WidgetItem> desktopItems = userResult.Items
             .Concat(publicResult.Items)
             .GroupBy(static item => item.Name, StringComparer.OrdinalIgnoreCase)
             .Select(static group => group.First())
+            .Where(item => !releasedPaths.Contains(Path.TrimEndingDirectorySeparator(Path.GetFullPath(item.Path))))
             .ToList();
 
         IReadOnlyList<string> targetBuckets =
@@ -1416,7 +1465,7 @@ public sealed partial class WidgetManager
                 continue;
             }
 
-            await CreateVirtualDesktopWidgetAsync(bucket, hideNativeIcons: true);
+            await CreateVirtualDesktopWidgetAsync(bucket);
             existingBuckets.Add(bucket);
             createdCount++;
         }
@@ -1424,15 +1473,12 @@ public sealed partial class WidgetManager
         foreach (WidgetConfig w in _settingsService.Settings.WidgetLayout.Widgets
                      .Where(w => !w.IsDisabled && !IsDeleted(w.Id) && VirtualDesktopPartitionService.IsVirtualDesktopWidget(w)))
         {
-            VirtualDesktopPartitionService.SetHideNativeIconsFlag(w, true);
+            VirtualDesktopPartitionService.SetHideNativeIconsFlag(w, false);
         }
-
-        VirtualDesktopPartitionService.SetNativeDesktopIconsVisible(
-            visible: false,
-            trackForSessionRestore: true);
 
         await _settingsService.SaveAsync();
         await RefreshAllVirtualDesktopWidgetsAsync();
+        ScheduleSyncVirtualDesktopParkedIcons(delayMs: 120);
         return createdCount;
     }
 
@@ -2663,6 +2709,10 @@ public sealed partial class WidgetManager
         }
         await _settingsService.SaveAsync();
         _deletedWidgetIds.Remove(widgetId);
+        if (config is not null && VirtualDesktopPartitionService.IsVirtualDesktopWidget(config))
+        {
+            ScheduleSyncVirtualDesktopParkedIcons(delayMs: 120);
+        }
         App.Log($"[WidgetManager] Widget delete persisted: {widgetId} kind={config?.WidgetKind} featureEnabled={GetFeatureWidgetEnabledState(config?.WidgetKind)}");
         WidgetRemoved?.Invoke(widgetId);
     }

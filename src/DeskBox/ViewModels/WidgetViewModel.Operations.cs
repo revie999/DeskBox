@@ -172,6 +172,7 @@ public partial class WidgetViewModel
                 if (App.Current?.WidgetManager is { } manager)
                 {
                     await manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: Config.Id);
+                    manager.ScheduleSyncVirtualDesktopParkedIcons(delayMs: 80);
                 }
 
                 if (externalPaths.Count == 0)
@@ -272,6 +273,7 @@ public partial class WidgetViewModel
             if (App.Current?.WidgetManager is { } manager)
             {
                 await manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: Config.Id);
+                manager.ScheduleSyncVirtualDesktopParkedIcons(delayMs: 80);
             }
         }
 

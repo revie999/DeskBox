@@ -134,6 +134,7 @@ public partial class WidgetViewModel
                     Config,
                     _settingsService.Settings.WidgetLayout.Widgets,
                     items);
+                App.Current?.WidgetManager?.ScheduleSyncVirtualDesktopParkedIcons();
             }
         }
         else

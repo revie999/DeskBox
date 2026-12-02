@@ -626,6 +626,16 @@ public sealed partial class FileSurfaceContent
 
         flyout.Items.Add(new MenuFlyoutSeparator());
         flyout.Items.Add(moveSub);
+        flyout.Items.Add(
+            VirtualDesktopPartitionService.BuildReleaseToDesktopMenuItem(
+                _localizationService,
+                () =>
+                {
+                    if (App.Current?.WidgetManager is { } manager)
+                    {
+                        _ = manager.ReleaseItemsToNativeDesktopAsync(paths);
+                    }
+                }));
     }
 
     private FileItemMenuActions CreateFileItemMenuActions()
@@ -1527,6 +1537,7 @@ public sealed partial class FileSurfaceContent
                         if (App.Current?.WidgetManager is { } manager)
                         {
                             _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: ViewModel.Config.Id);
+                            manager.ScheduleSyncVirtualDesktopParkedIcons(delayMs: 80);
                         }
                     },
                     () =>
@@ -1538,7 +1549,12 @@ public sealed partial class FileSurfaceContent
                         if (App.Current?.WidgetManager is { } manager)
                         {
                             _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: ViewModel.Config.Id);
+                            manager.ScheduleSyncVirtualDesktopParkedIcons(delayMs: 80);
                         }
+                    },
+                    () =>
+                    {
+                        App.Current?.WidgetManager?.ScheduleSyncVirtualDesktopParkedIcons(delayMs: 0);
                     }));
 
             var newVirtualBoxItem = new MenuFlyoutItem

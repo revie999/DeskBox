@@ -824,7 +824,8 @@ public sealed partial class ContentWidgetWindow
                         _config,
                         App.Current.LocalizationService,
                         SetVirtualDesktopBucketOverride,
-                        ClearVirtualDesktopPinnedOverrides));
+                        ClearVirtualDesktopPinnedOverrides,
+                        () => App.Current.WidgetManager?.ScheduleSyncVirtualDesktopParkedIcons(delayMs: 0)));
             }
         }
 
@@ -886,6 +887,7 @@ public sealed partial class ContentWidgetWindow
         if (App.Current.WidgetManager is { } manager)
         {
             _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: _config.Id);
+            manager.ScheduleSyncVirtualDesktopParkedIcons(delayMs: 80);
         }
     }
 
@@ -901,6 +903,7 @@ public sealed partial class ContentWidgetWindow
         if (App.Current.WidgetManager is { } manager)
         {
             _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: _config.Id);
+            manager.ScheduleSyncVirtualDesktopParkedIcons(delayMs: 80);
         }
     }
 
