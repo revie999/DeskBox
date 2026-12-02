@@ -1,0 +1,85 @@
+name: Build DeskBox (Virtual Desktop Edition)
+
+on:
+  workflow_dispatch:
+    inputs:
+      sync_upstream:
+        description: "Sync with upstream Tianyu199509/DeskBox main before building (re-applies patch if needed)"
+        required: false
+        type: boolean
+        default: false
+      run_tests:
+        description: "Run VirtualDesktop unit tests before publishing"
+        required: false
+        type: boolean
+        default: true
+  push:
+    branches:
+      - feat/virtual-desktop-organizer
+
+jobs:
+  build-x64:
+    name: Build Native AOT Retail (win-x64)
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Optional sync with upstream main
+        if: ${{ inputs.sync_upstream == true }}
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/Tianyu199509/DeskBox.git 2>$null
+          git fetch upstream main --depth=50
+          git rebase upstream/main
+
+      - name: Setup .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.404
+
+      - name: Restore solution
+        shell: pwsh
+        run: dotnet restore .\DeskBox.sln --locked-mode -p:Platform=x64 -p:RuntimeIdentifier=win-x64
+
+      - name: Run VirtualDesktopPartitionService tests
+        if: ${{ inputs.run_tests != false }}
+        shell: pwsh
+        run: |
+          dotnet test .\tests\DeskBox.Tests\DeskBox.Tests.csproj `
+            --configuration Release `
+            --no-restore `
+            -p:Platform=x64 `
+            -p:RuntimeIdentifier=win-x64 `
+            -p:WindowsAppSdkBootstrapInitialize=false `
+            --filter "FullyQualifiedName~VirtualDesktopPartitionServiceTests" `
+            -v:minimal
+
+      - name: Publish Native AOT Retail (win-x64)
+        shell: pwsh
+        run: .\scripts\publish-aot-retail.ps1 -Platform x64
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: |
+          $publishDir = Join-Path $PWD ".artifacts\aot-retail\win-x64\publish"
+          $outZip = Join-Path $PWD "DeskBox-VirtualDesktop-win-x64.zip"
+          if (-not (Test-Path -LiteralPath $publishDir)) {
+            throw "Publish directory not found: $publishDir"
+          }
+          Compress-Archive -Path "$publishDir\*" -DestinationPath $outZip -Force
+          Get-Item -LiteralPath $outZip | Select-Object Name, Length
+
+      - name: Upload DeskBox VirtualDesktop ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskBox-VirtualDesktop-win-x64
+          path: DeskBox-VirtualDesktop-win-x64.zip
+          retention-days: 30
