@@ -88,6 +88,13 @@ public partial class WidgetViewModel
     }
 
     /// <summary>
+    /// True when this widget is displaying a virtual desktop partition at its Desktop root.
+    /// Dropping files that already reside on Desktop reassigns their virtual box without moving files.
+    /// </summary>
+    public bool IsVirtualDesktopPartitionAtRoot =>
+        IsAtMappedRoot && VirtualDesktopPartitionService.IsVirtualDesktopWidget(Config);
+
+    /// <summary>
     /// Add file or folder items to the widget, or move/copy them into a mapped folder.
     /// </summary>
     public async Task<IReadOnlyList<string>> ImportPathsAsync(
@@ -133,6 +140,48 @@ public partial class WidgetViewModel
         if (displayablePaths.Count == 0)
         {
             return [];
+        }
+
+        if (IsVirtualDesktopPartitionAtRoot)
+        {
+            var desktopPaths = new List<string>();
+            var externalPaths = new List<string>();
+            foreach (string path in displayablePaths)
+            {
+                if (VirtualDesktopPartitionService.IsDesktopDirectChild(path))
+                {
+                    desktopPaths.Add(Path.GetFullPath(path));
+                }
+                else
+                {
+                    externalPaths.Add(path);
+                }
+            }
+
+            if (desktopPaths.Count > 0)
+            {
+                VirtualDesktopPartitionService.AssignPathsToVirtualWidget(
+                    Config,
+                    _settingsService.Settings.WidgetLayout.Widgets,
+                    desktopPaths);
+                await _settingsService.SaveAsync();
+                if (!string.IsNullOrWhiteSpace(CurrentFolderPath))
+                {
+                    await ReloadFolderContentsAsync(CurrentFolderPath, cancellationToken: cancellationToken);
+                }
+                if (App.Current?.WidgetManager is { } manager)
+                {
+                    await manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: Config.Id);
+                }
+
+                if (externalPaths.Count == 0)
+                {
+                    LastImportDestinationPaths = desktopPaths.ToArray();
+                    return desktopPaths.ToArray();
+                }
+
+                displayablePaths = externalPaths;
+            }
         }
 
         EnsureFolderBackedConfig();
@@ -208,6 +257,23 @@ public partial class WidgetViewModel
             preferredManualIndex,
             activateManualSortOnSuccess,
             preferredStackAnchor);
+
+        if (IsVirtualDesktopPartitionAtRoot && LastImportDestinationPaths.Count > 0)
+        {
+            VirtualDesktopPartitionService.AssignPathsToVirtualWidget(
+                Config,
+                _settingsService.Settings.WidgetLayout.Widgets,
+                LastImportDestinationPaths);
+            await _settingsService.SaveAsync();
+            if (!string.IsNullOrWhiteSpace(CurrentFolderPath))
+            {
+                await ReloadFolderContentsAsync(CurrentFolderPath, cancellationToken: cancellationToken);
+            }
+            if (App.Current?.WidgetManager is { } manager)
+            {
+                await manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: Config.Id);
+            }
+        }
 
         return operation.CompletedItems
             .Select(item => Path.GetFullPath(item.SourcePath))

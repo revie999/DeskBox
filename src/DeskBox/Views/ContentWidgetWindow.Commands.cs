@@ -377,6 +377,43 @@ public sealed partial class ContentWidgetWindow
         };
         flyout.Items.Add(mapFolderItem);
 
+        var virtualOrganizeItem = new MenuFlyoutItem
+        {
+            Text = VirtualDesktopPartitionService.GetOneClickOrganizeLabel(localization),
+            Icon = new FontIcon { Glyph = "\uE8A9" }
+        };
+        virtualOrganizeItem.Click += async (_, _) =>
+        {
+            if (App.Current.WidgetManager is { } manager)
+            {
+                await manager.OrganizeDesktopVirtuallyAsync();
+            }
+        };
+        flyout.Items.Add(virtualOrganizeItem);
+
+        var createVirtualSub = new MenuFlyoutSubItem
+        {
+            Text = VirtualDesktopPartitionService.GetCreateSingleBoxLabel(localization),
+            Icon = new FontIcon { Glyph = "\uE8B7" }
+        };
+        foreach (string bucketId in VirtualDesktopPartitionService.AllBuckets)
+        {
+            string capturedBucket = bucketId;
+            var bucketItem = new MenuFlyoutItem
+            {
+                Text = VirtualDesktopPartitionService.GetBucketDisplayName(bucketId, localization)
+            };
+            bucketItem.Click += async (_, _) =>
+            {
+                if (App.Current.WidgetManager is { } manager)
+                {
+                    await manager.CreateVirtualDesktopWidgetAsync(capturedBucket);
+                }
+            };
+            createVirtualSub.Items.Add(bucketItem);
+        }
+        flyout.Items.Add(createVirtualSub);
+
         var addFeatureWidgetItem = new MenuFlyoutItem
         {
             Text = localization.T("Common.AddFeatureWidget"),
@@ -778,6 +815,17 @@ public sealed partial class ContentWidgetWindow
                     _config,
                     App.Current.LocalizationService,
                     SetFileWidgetFolderOpenBehaviorOverride));
+
+            if (VirtualDesktopPartitionService.IsVirtualDesktopWidget(_config) ||
+                VirtualDesktopPartitionService.IsMappedToDesktop(_config))
+            {
+                flyout.Items.Add(
+                    VirtualDesktopPartitionService.BuildVirtualCategoryMenuSubItem(
+                        _config,
+                        App.Current.LocalizationService,
+                        SetVirtualDesktopBucketOverride,
+                        ClearVirtualDesktopPinnedOverrides));
+            }
         }
 
         WidgetGroupMenuBuilder.Append(
@@ -823,6 +871,36 @@ public sealed partial class ContentWidgetWindow
         if (CurrentContent is FileWidgetContentAdapter fileSurface)
         {
             _ = fileSurface.ApplyFolderOpenBehaviorChangeAsync();
+        }
+    }
+
+    private void SetVirtualDesktopBucketOverride(string? bucketId)
+    {
+        VirtualDesktopPartitionService.SetBucket(_config, bucketId);
+        SettingsService.UpdateWidget(_config);
+        _ = SettingsService.SaveAsync();
+        if (CurrentContent is FileWidgetContentAdapter fileSurface)
+        {
+            _ = fileSurface.ViewModel.RefreshFolderContentsAsync();
+        }
+        if (App.Current.WidgetManager is { } manager)
+        {
+            _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: _config.Id);
+        }
+    }
+
+    private void ClearVirtualDesktopPinnedOverrides()
+    {
+        VirtualDesktopPartitionService.ClearPinnedPaths(_config);
+        SettingsService.UpdateWidget(_config);
+        _ = SettingsService.SaveAsync();
+        if (CurrentContent is FileWidgetContentAdapter fileSurface)
+        {
+            _ = fileSurface.ViewModel.RefreshFolderContentsAsync();
+        }
+        if (App.Current.WidgetManager is { } manager)
+        {
+            _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: _config.Id);
         }
     }
 

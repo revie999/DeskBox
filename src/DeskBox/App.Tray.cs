@@ -29,6 +29,7 @@ public partial class App
     private const int TrayCommandSettings = 6;
     private const int TrayCommandExit = 7;
     private const int TrayCommandGlobalSearch = 9;
+    private const int TrayCommandVirtualOrganizeDesktop = 10;
     private const int TrayCommandCreateWidgetFirst = 100;
 
     internal IntPtr TrayHostWindowHandle => _trayHost?.WindowHandle ?? IntPtr.Zero;
@@ -211,7 +212,14 @@ public partial class App
             () => RunTraySettingsActionAsync(OpenAboutSettingsFromTray),
             () => RunTraySettingsActionAsync(OpenSettingsFromTray),
             () => RunTrayMenuActionAsync(ExitApplication),
-            () => RunTraySettingsActionAsync(OpenGlobalSearchFromTray));
+            () => RunTraySettingsActionAsync(OpenGlobalSearchFromTray),
+            () => RunTrayMenuActionAsync(async () =>
+            {
+                if (WidgetManager is not null)
+                {
+                    await WidgetManager.OrganizeDesktopVirtuallyAsync();
+                }
+            }));
     }
 
     internal static IReadOnlyList<NativeTrayMenuEntry> BuildTrayMenuEntriesCore(
@@ -227,9 +235,10 @@ public partial class App
         Func<Task> onOpenUpdate,
         Func<Task> onOpenSettings,
         Func<Task> onExit,
-        Func<Task>? onOpenGlobalSearch = null)
+        Func<Task>? onOpenGlobalSearch = null,
+        Func<Task>? onOrganizeDesktopVirtually = null)
     {
-        var entries = new List<NativeTrayMenuEntry>(18)
+        var entries = new List<NativeTrayMenuEntry>(19)
         {
             NativeTrayMenuEntry.Item(
                 TrayCommandOrganizeDesktop,
@@ -238,6 +247,15 @@ public partial class App
                 canCreateWidget,
                 onOrganizeDesktop),
         };
+        if (onOrganizeDesktopVirtually is not null)
+        {
+            entries.Add(NativeTrayMenuEntry.Item(
+                TrayCommandVirtualOrganizeDesktop,
+                VirtualDesktopPartitionService.GetOneClickOrganizeLabel(localization),
+                "\uE8A9",
+                canCreateWidget,
+                onOrganizeDesktopVirtually));
+        }
         if (onOpenGlobalSearch is not null)
         {
             entries.Add(NativeTrayMenuEntry.Item(

@@ -4161,7 +4161,8 @@ public sealed partial class FileSurfaceContent :
                 ShowUnsafeDirectoryDropFeedback();
                 return;
             }
-            if (await AreAllSourcesAlreadyInDestinationResolvedAsync(
+            if (!ViewModel.IsVirtualDesktopPartitionAtRoot &&
+                await AreAllSourcesAlreadyInDestinationResolvedAsync(
                     paths,
                     ViewModel.CurrentFolderPath))
             {
@@ -5820,6 +5821,7 @@ public sealed partial class FileSurfaceContent :
                 _settingsService.Settings.FileWidget.DefaultManagedStorageRootPath);
         bool hasProspectiveFolder = !string.IsNullOrWhiteSpace(destinationPath);
         if (targetItem is not WidgetStackItem &&
+            !ViewModel.IsVirtualDesktopPartitionAtRoot &&
             await AreAllSourcesAlreadyInDestinationResolvedAsync(
                 droppedFiles.Select(file => file.Path),
                 destinationPath))
@@ -7556,7 +7558,8 @@ public sealed partial class FileSurfaceContent :
                         ViewModel.CurrentFolderPath));
             return;
         }
-        if (await AreAllSourcesAlreadyInDestinationResolvedAsync(
+        if (!ViewModel.IsVirtualDesktopPartitionAtRoot &&
+            await AreAllSourcesAlreadyInDestinationResolvedAsync(
                 sourcePaths,
                 ViewModel.CurrentFolderPath))
         {

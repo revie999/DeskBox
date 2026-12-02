@@ -127,6 +127,14 @@ public partial class WidgetViewModel
                 .OrderBy(item => !item.IsFolder)
                 .ThenBy(item => item.Name, NaturalStringComparer.CurrentCultureIgnoreCase)
                 .ToList();
+
+            if (IsAtMappedRoot && VirtualDesktopPartitionService.IsVirtualDesktopWidget(Config))
+            {
+                items = VirtualDesktopPartitionService.FilterItemsForWidget(
+                    Config,
+                    _settingsService.Settings.WidgetLayout.Widgets,
+                    items);
+            }
         }
         else
         {

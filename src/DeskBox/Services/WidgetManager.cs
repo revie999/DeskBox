@@ -1217,6 +1217,126 @@ public sealed partial class WidgetManager
         await CreateWidgetFromConfigAsync(config, revealAfterCreate: true);
     }
 
+    public async Task CreateVirtualDesktopWidgetAsync(string bucketId, string? customName = null)
+    {
+        var (userDesktop, _) = FileService.GetDesktopPaths();
+        string normalizedDesktop = Path.TrimEndingDirectorySeparator(Path.GetFullPath(userDesktop));
+        string displayName = string.IsNullOrWhiteSpace(customName)
+            ? VirtualDesktopPartitionService.GetBucketDisplayName(bucketId, _localizationService)
+            : customName.Trim();
+
+        var config = new WidgetConfig
+        {
+            Name = displayName,
+            IsDefaultTitle = false,
+            WidgetKind = WidgetKind.File,
+            MappedFolderPath = normalizedDesktop,
+            FollowsDefaultStoragePath = false,
+            BoundsCoordinateVersion = WidgetConfig.CurrentBoundsCoordinateVersion,
+            Width = _settingsService.Settings.WidgetShell.DefaultWidgetWidth,
+            Height = _settingsService.Settings.WidgetShell.DefaultWidgetHeight
+        };
+        VirtualDesktopPartitionService.SetBucket(config, bucketId);
+
+        ApplyNewWidgetPlacement(config);
+        _settingsService.Settings.WidgetLayout.Widgets.Add(config);
+        await _settingsService.SaveAsync();
+
+        await CreateWidgetFromConfigAsync(config, revealAfterCreate: true);
+        await RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: config.Id);
+    }
+
+    public async Task<int> OrganizeDesktopVirtuallyAsync()
+    {
+        if (!HasUiThreadAccess())
+        {
+            int count = 0;
+            await RunOnUiThreadAsync(async () =>
+            {
+                count = await OrganizeDesktopVirtuallyAsync();
+            });
+            return count;
+        }
+
+        var (userDesktop, publicDesktop) = FileService.GetDesktopPaths();
+        FolderEnumerationResult userResult = await Task.Run(() =>
+            _fileService.EnumerateDirectoryForRefreshAsync(
+                userDesktop,
+                hideShortcutArrowOverlay: false,
+                showImageFilesAsIcons: false,
+                showFileExtensions: false,
+                hideShortcutExtensionWhenShowingFileExtensions: true,
+                loadIcons: false,
+                loadFolderItemCounts: false));
+        FolderEnumerationResult publicResult = await Task.Run(() =>
+            _fileService.EnumerateDirectoryForRefreshAsync(
+                publicDesktop,
+                hideShortcutArrowOverlay: false,
+                showImageFilesAsIcons: false,
+                showFileExtensions: false,
+                hideShortcutExtensionWhenShowingFileExtensions: true,
+                loadIcons: false,
+                loadFolderItemCounts: false));
+
+        List<WidgetItem> desktopItems = userResult.Items
+            .Concat(publicResult.Items)
+            .GroupBy(static item => item.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(static group => group.First())
+            .ToList();
+
+        IReadOnlyList<string> targetBuckets =
+            VirtualDesktopPartitionService.ComputeActiveBucketsForDesktop(desktopItems);
+
+        HashSet<string> existingBuckets = _settingsService.Settings.WidgetLayout.Widgets
+            .Where(w => !w.IsDisabled && !IsDeleted(w.Id) && VirtualDesktopPartitionService.IsVirtualDesktopWidget(w))
+            .Select(VirtualDesktopPartitionService.GetBucket)
+            .Where(static b => !string.IsNullOrWhiteSpace(b))
+            .Select(static b => b!)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        int createdCount = 0;
+        foreach (string bucket in targetBuckets)
+        {
+            if (existingBuckets.Contains(bucket))
+            {
+                continue;
+            }
+
+            await CreateVirtualDesktopWidgetAsync(bucket);
+            existingBuckets.Add(bucket);
+            createdCount++;
+        }
+
+        await RefreshAllVirtualDesktopWidgetsAsync();
+        return createdCount;
+    }
+
+    public async Task RefreshAllVirtualDesktopWidgetsAsync(string? excludeWidgetId = null)
+    {
+        if (!HasUiThreadAccess())
+        {
+            await RunOnUiThreadAsync(() => RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId));
+            return;
+        }
+
+        string[] targetIds = _settingsService.Settings.WidgetLayout.Widgets
+            .Where(w =>
+                !w.IsDisabled &&
+                !IsDeleted(w.Id) &&
+                !string.Equals(w.Id, excludeWidgetId, StringComparison.Ordinal) &&
+                VirtualDesktopPartitionService.IsVirtualDesktopWidget(w))
+            .Select(static w => w.Id)
+            .ToArray();
+
+        foreach (string widgetId in targetIds)
+        {
+            if (FindLoadedFileWidgetAdapter(widgetId) is { } adapter)
+            {
+                await adapter.ViewModel.RefreshFolderContentsAsync();
+            }
+        }
+    }
+
     public void EnsureFileWidgetPathAvailable(
         string folderPath,
         string? excludedWidgetId = null,
@@ -1393,7 +1513,8 @@ public sealed partial class WidgetManager
         bool candidateFollowsDefaultStoragePath,
         WidgetConfig existingWidget)
     {
-        if (string.IsNullOrWhiteSpace(existingWidget.MappedFolderPath))
+        if (string.IsNullOrWhiteSpace(existingWidget.MappedFolderPath) ||
+            VirtualDesktopPartitionService.IsVirtualDesktopWidget(existingWidget))
         {
             return false;
         }
@@ -3048,7 +3169,8 @@ public sealed partial class WidgetManager
     private void SyncMappedWidgetShortcut(WidgetConfig config, string? displayNameOverride = null)
     {
         if (config.FollowsDefaultStoragePath ||
-            string.IsNullOrWhiteSpace(config.MappedFolderPath))
+            string.IsNullOrWhiteSpace(config.MappedFolderPath) ||
+            VirtualDesktopPartitionService.IsVirtualDesktopWidget(config))
         {
             RemoveMappedWidgetShortcut(config);
             return;
