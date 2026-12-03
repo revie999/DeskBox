@@ -107,7 +107,11 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
 
     public override WidgetConfig Config => _config;
     protected override double WidgetOpacity => SettingsService.Settings.WidgetOpacity;
+    protected override bool UseTransparentFreeSurface =>
+        VirtualDesktopPartitionService.IsFreeDesktopWidget(_config);
     protected override bool IsWindowVisibleForBackdrop => Visible || IsHideAnimationRunning;
+
+    public void RefreshBackdropPreference() => ApplyBackdropPreference();
     protected override FrameworkElement RootElement => RootGrid;
     protected override WidgetShell WidgetShellControl => ContentWidgetShell;
     protected override string LogPrefix => "Content";
@@ -794,11 +798,16 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
     protected override void ApplySurfaceStyle()
     {
         bool isDark = RootGrid.ActualTheme == ElementTheme.Dark;
-        double surfaceOpacity = Math.Clamp(SettingsService.Settings.WidgetOpacity, 0.0, 1.0);
+        bool transparentFreeSurface = UseTransparentFreeSurface;
+        double surfaceOpacity = transparentFreeSurface
+            ? 0.0
+            : Math.Clamp(SettingsService.Settings.WidgetOpacity, 0.0, 1.0);
         var accentColor = App.Current.ThemeService?.GetEffectiveAccentColor()
             ?? AccentColorHelper.DefaultAccentColor;
-        string materialType = WindowsCompatibilityService.ResolveWidgetMaterialType(
-            SettingsService.Settings.WidgetMaterialType);
+        string materialType = transparentFreeSurface
+            ? SettingsService.WidgetMaterialTypeSolid
+            : WindowsCompatibilityService.ResolveWidgetMaterialType(
+                SettingsService.Settings.WidgetMaterialType);
 
         // Simplified layering: only apply surface color overlay for Solid mode.
         if (materialType is SettingsService.WidgetMaterialTypeSolid && !IsSolidColorBackdropActive)
@@ -845,7 +854,9 @@ public sealed partial class ContentWidgetWindow : WidgetWindowBase, IDesktopWidg
                 Colors.Transparent);
         }
 
-        var (borderThickness, borderColor, dividerColor) = GetWidgetBorderVisuals(isDark, accentColor);
+        var (borderThickness, borderColor, dividerColor) = transparentFreeSurface
+            ? (0.0, Colors.Transparent, Colors.Transparent)
+            : GetWidgetBorderVisuals(isDark, accentColor);
         var iconForeground = ColorHelper.FromArgb(
             isDark ? (byte)0xE2 : (byte)0xCC,
             accentColor.R,

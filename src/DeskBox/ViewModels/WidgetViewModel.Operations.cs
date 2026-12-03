@@ -148,6 +148,11 @@ public partial class WidgetViewModel
             var externalPaths = new List<string>();
             foreach (string path in displayablePaths)
             {
+                if (VirtualDesktopPartitionService.IsVirtualSystemIconPath(path))
+                {
+                    continue;
+                }
+
                 if (VirtualDesktopPartitionService.IsDesktopDirectChild(path))
                 {
                     desktopPaths.Add(Path.GetFullPath(path));
@@ -172,7 +177,6 @@ public partial class WidgetViewModel
                 if (App.Current?.WidgetManager is { } manager)
                 {
                     await manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: Config.Id);
-                    manager.ScheduleSyncVirtualDesktopParkedIcons(delayMs: 80);
                 }
 
                 if (externalPaths.Count == 0)
@@ -182,6 +186,10 @@ public partial class WidgetViewModel
                 }
 
                 displayablePaths = externalPaths;
+            }
+            else if (externalPaths.Count == 0)
+            {
+                return [];
             }
         }
 
@@ -273,7 +281,6 @@ public partial class WidgetViewModel
             if (App.Current?.WidgetManager is { } manager)
             {
                 await manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: Config.Id);
-                manager.ScheduleSyncVirtualDesktopParkedIcons(delayMs: 80);
             }
         }
 

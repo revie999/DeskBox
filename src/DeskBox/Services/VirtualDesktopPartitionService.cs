@@ -1,25 +1,27 @@
+using DeskBox.Helpers;
 using DeskBox.Models;
 using DeskBox.Platform;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.Win32;
 
 namespace DeskBox.Services;
 
 /// <summary>
-/// Self-contained virtual desktop partition engine for native DeskBox file widgets.
+/// Self-contained virtual desktop partition engine for native DeskBox file widgets (Route A+).
 /// Allows multiple native file widgets to share the Windows Desktop (Personal + Public)
 /// without moving physical files on disk, while keeping real shell icons, thumbnails,
 /// Win11 context menus, QuickLook, and subfolder navigation intact.
-/// Route B selectively parks only organized file/folder icons off-screen so system
-/// Shell icons ("This PC", "Recycle Bin", etc.) and user-released files stay naturally
-/// visible on the bare Windows desktop.
+/// Hides the native Windows desktop icon layer cleanly (with automatic restore on exit/dissolve),
+/// and provides a frameless transparent "Free Desktop" zone hosting native system icons
+/// ("This PC", "Recycle Bin", etc.) plus any desktop items the user releases out of boxes.
 /// </summary>
 public static class VirtualDesktopPartitionService
 {
     public const string BucketMetadataKey = "virtualDesktopBucket";
     public const string PinnedPathsMetadataKey = "virtualDesktopPinnedPaths";
-    public const string ReleasedPathsMetadataKey = "virtualDesktopReleasedPaths";
     public const string HideNativeIconsMetadataKey = "virtualDesktopHideNativeIcons";
 
+    public const string BucketFreeDesktop = "FreeDesktop";
     public const string BucketFolders = "Folders";
     public const string BucketShortcuts = DesktopOrganizationCategoryIds.Shortcuts;
     public const string BucketDocuments = DesktopOrganizationCategoryIds.Documents;
@@ -34,7 +36,20 @@ public static class VirtualDesktopPartitionService
     private static readonly UIntPtr ToggleDesktopIconsCommand = (UIntPtr)0x7402;
     private const uint SmtoAbortIfHung = 0x0002;
 
+    private const string HideDesktopIconsNewStartPanelSubKey =
+        @"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel";
+    private const string HideDesktopIconsClassicSubKey =
+        @"Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\ClassicStartMenu";
+
+    private const string ThisPcGuid = "{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+    private const string RecycleBinGuid = "{645FF040-5081-101B-9F08-00AA002F954E}";
+    private const string ControlPanelRegistryGuid = "{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}";
+    private const string ControlPanelParsingName = "::{26EE0668-A00A-44D7-9371-BEB064C98683}";
+    private const string NetworkGuid = "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
+    private const string UserFilesGuid = "{59031a47-3f72-44a7-89c5-5595fe6b30ee}";
+
     private static bool s_hidNativeDesktopIconsForSession;
+    private static readonly object s_systemIconsGate = new();
 
     public static readonly IReadOnlyList<string> AutoBucketOrder =
     [
@@ -50,6 +65,7 @@ public static class VirtualDesktopPartitionService
 
     public static readonly IReadOnlyList<string> AllBuckets =
     [
+        BucketFreeDesktop,
         BucketFolders,
         BucketShortcuts,
         BucketDocuments,
@@ -71,6 +87,7 @@ public static class VirtualDesktopPartitionService
         bool zh = IsChineseUi(localization);
         return bucketId switch
         {
+            BucketFreeDesktop => zh ? "自由桌面" : "Free Desktop",
             BucketFolders => zh ? "文件夹" : "Folders",
             BucketShortcuts => zh ? "软件与快捷方式" : "Apps & Shortcuts",
             BucketDocuments => zh ? "文档" : "Documents",
@@ -130,15 +147,10 @@ public static class VirtualDesktopPartitionService
 
     public static string GetReleaseToDesktopLabel(LocalizationService? localization) =>
         IsChineseUi(localization)
-            ? "移回原桌面"
-            : "Release to Desktop";
+            ? "移回自由桌面"
+            : "Move to Free Desktop";
 
-    public static string GetResyncParkedIconsLabel(LocalizationService? localization) =>
-        IsChineseUi(localization)
-            ? "重新隐藏已收纳图标"
-            : "Re-hide Organized Icons";
-
-    // ── Native Windows Desktop Icon Visibility & Selective Off-Screen Parking ─
+    // ── Native Windows Desktop Icon Visibility (No DLL Injection) ──────────
 
     private static (IntPtr DefView, IntPtr ListView) FindDesktopIconWindows()
     {
@@ -268,17 +280,9 @@ public static class VirtualDesktopPartitionService
 
     public static void RestoreNativeDesktopIconsOnExit(IReadOnlyList<WidgetConfig>? allWidgets = null)
     {
-        try
-        {
-            VirtualDesktopIconParkingInterop.RestoreAllParkedIcons(timeoutMs: 2500);
-        }
-        catch
-        {
-        }
-
-        bool shouldRestoreWholeLayer = s_hidNativeDesktopIconsForSession ||
+        bool shouldRestore = s_hidNativeDesktopIconsForSession ||
             (allWidgets is not null && HasAnyVirtualWidgetRequestingHiddenIcons(allWidgets));
-        if (shouldRestoreWholeLayer)
+        if (shouldRestore)
         {
             SetNativeDesktopIconsVisible(visible: true, trackForSessionRestore: false);
         }
@@ -305,157 +309,159 @@ public static class VirtualDesktopPartitionService
         }
     }
 
+    // ── Virtual System Shell Icons ("This PC", "Recycle Bin", etc.) ────────
+
+    public static string GetVirtualSystemIconsDirectory() =>
+        Path.Combine(DeskBoxDataPathService.Current.DataDirectory, "virtual-system-icons");
+
+    public static bool IsVirtualSystemIconPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        string normalized = NormalizePath(path);
+        string? parent = Path.GetDirectoryName(normalized);
+        return !string.IsNullOrWhiteSpace(parent) &&
+               PathsEqual(parent, GetVirtualSystemIconsDirectory());
+    }
+
     /// <summary>
-    /// Schedules a debounced background sync that parks off-screen ONLY the desktop files/folders
-    /// currently organized inside active virtual desktop boxes, and restores any other previously
-    /// parked icons back to their original desktop coordinates.
+    /// Ensures genuine Shell namespace .lnk shortcuts ("This PC", "Recycle Bin", and optionally
+    /// "Control Panel" / "Network" / User Folder matching Windows Desktop Icon Settings) exist
+    /// in DeskBox's private data directory so the Free Desktop box renders native system icons
+    /// without touching the user's real Desktop folder.
     /// </summary>
-    public static void ScheduleSyncNativeDesktopIconParking(
-        IReadOnlyList<WidgetConfig> allWidgets,
-        Func<string, bool>? isDeleted = null,
-        int delayMs = 220)
+    public static string? EnsureVirtualSystemIconsDirectory(LocalizationService? localization = null)
     {
         if (!OperatingSystem.IsWindows())
         {
-            return;
+            return null;
         }
 
-        WidgetConfig[] activeVirtualSnapshot = SnapshotVirtualWidgets(allWidgets, isDeleted);
-        if (activeVirtualSnapshot.Length == 0 && !VirtualDesktopIconParkingInterop.HasPersistedParkedIcons())
+        lock (s_systemIconsGate)
         {
-            return;
-        }
-
-        VirtualDesktopIconParkingInterop.ScheduleSyncParkedIcons(
-            () =>
+            try
             {
-                if (activeVirtualSnapshot.Length == 0)
+                string dir = GetVirtualSystemIconsDirectory();
+                Directory.CreateDirectory(dir);
+
+                bool zh = IsChineseUi(localization);
+                var desired = new List<(string FileName, string ParsingName, string Description)>();
+
+                if (!IsSystemDesktopIconHiddenInRegistry(ThisPcGuid, defaultHidden: false))
                 {
-                    return [];
+                    string name = zh ? "此电脑" : "This PC";
+                    desired.Add(($"{name}.lnk", $"::{ThisPcGuid}", name));
                 }
 
-                IReadOnlyList<WidgetItem> desktopItems = EnumerateDesktopEntriesLightweight();
-                return ComputeAllVirtualizedDesktopPaths(activeVirtualSnapshot, desktopItems);
-            },
-            delayMs);
-    }
+                if (!IsSystemDesktopIconHiddenInRegistry(RecycleBinGuid, defaultHidden: false))
+                {
+                    string name = zh ? "回收站" : "Recycle Bin";
+                    desired.Add(($"{name}.lnk", $"::{RecycleBinGuid}", name));
+                }
 
-    /// <summary>
-    /// Synchronously restores all selectively parked icons back to their original desktop positions
-    /// and re-enables any desktop flags (Auto-Arrange / Snap-to-Grid) temporarily disabled for parking.
-    /// </summary>
-    public static void RestoreAllSelectivelyParkedIcons(int timeoutMs = 2500)
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            return;
-        }
+                if (!IsSystemDesktopIconHiddenInRegistry(UserFilesGuid, defaultHidden: true))
+                {
+                    string userName = SanitizeFileName(Environment.UserName);
+                    if (!string.IsNullOrWhiteSpace(userName))
+                    {
+                        desired.Add(($"{userName}.lnk", $"::{UserFilesGuid}", userName));
+                    }
+                }
 
-        VirtualDesktopIconParkingInterop.RestoreAllParkedIcons(timeoutMs);
-    }
+                if (!IsSystemDesktopIconHiddenInRegistry(ControlPanelRegistryGuid, defaultHidden: true))
+                {
+                    string name = zh ? "控制面板" : "Control Panel";
+                    desired.Add(($"{name}.lnk", ControlPanelParsingName, name));
+                }
 
-    private static WidgetConfig[] SnapshotVirtualWidgets(
-        IReadOnlyList<WidgetConfig> allWidgets,
-        Func<string, bool>? isDeleted)
-    {
-        var snapshot = new List<WidgetConfig>();
-        foreach (WidgetConfig widget in allWidgets)
-        {
-            if (widget.IsDisabled ||
-                (isDeleted is not null && isDeleted(widget.Id)) ||
-                !IsVirtualDesktopWidget(widget))
-            {
-                continue;
+                if (!IsSystemDesktopIconHiddenInRegistry(NetworkGuid, defaultHidden: true))
+                {
+                    string name = zh ? "网络" : "Network";
+                    desired.Add(($"{name}.lnk", $"::{NetworkGuid}", name));
+                }
+
+                var desiredFiles = new HashSet<string>(
+                    desired.Select(static d => d.FileName),
+                    StringComparer.OrdinalIgnoreCase);
+
+                foreach (string existing in Directory.EnumerateFiles(dir, "*.lnk"))
+                {
+                    string fileName = Path.GetFileName(existing);
+                    if (!desiredFiles.Contains(fileName))
+                    {
+                        try { File.Delete(existing); } catch { }
+                    }
+                }
+
+                foreach ((string fileName, string parsingName, string description) in desired)
+                {
+                    string fullPath = Path.Combine(dir, fileName);
+                    if (!File.Exists(fullPath))
+                    {
+                        try
+                        {
+                            ShortcutHelper.CreateShellNamespaceShortcut(fullPath, parsingName, description);
+                        }
+                        catch (Exception ex)
+                        {
+                            App.LogVerbose($"[VirtualDesktop] Failed to create system icon '{fileName}': {ex.Message}");
+                        }
+                    }
+                }
+
+                return dir;
             }
-
-            // Copy only the fields needed for pure off-thread partition computation.
-            snapshot.Add(new WidgetConfig
+            catch (Exception ex)
             {
-                Id = widget.Id,
-                WidgetKind = widget.WidgetKind,
-                MappedFolderPath = widget.MappedFolderPath,
-                IsDisabled = widget.IsDisabled,
-                Metadata = widget.Metadata is null
-                    ? []
-                    : new Dictionary<string, string>(widget.Metadata, StringComparer.Ordinal)
-            });
+                App.LogVerbose($"[VirtualDesktop] Failed to prepare virtual system icons: {ex.Message}");
+                return null;
+            }
         }
-
-        return snapshot.ToArray();
     }
 
-    private static IReadOnlyList<WidgetItem> EnumerateDesktopEntriesLightweight()
+    private static bool IsSystemDesktopIconHiddenInRegistry(string clsidGuid, bool defaultHidden)
     {
-        var (userDesktop, publicDesktop) = FileService.GetDesktopPaths();
-        var items = new List<WidgetItem>(64);
-        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        AppendDirectoryEntriesLightweight(userDesktop, items, seenPaths);
-        if (!string.IsNullOrWhiteSpace(publicDesktop) && !PathsEqual(userDesktop, publicDesktop))
-        {
-            AppendDirectoryEntriesLightweight(publicDesktop, items, seenPaths);
-        }
-
-        return items;
-    }
-
-    private static void AppendDirectoryEntriesLightweight(
-        string directoryPath,
-        List<WidgetItem> target,
-        HashSet<string> seenPaths)
-    {
-        if (string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
-        {
-            return;
-        }
-
         try
         {
-            foreach (string entryPath in Directory.EnumerateFileSystemEntries(directoryPath))
+            using RegistryKey? newStartKey = Registry.CurrentUser.OpenSubKey(
+                HideDesktopIconsNewStartPanelSubKey,
+                writable: false);
+            if (newStartKey?.GetValue(clsidGuid) is int newVal)
             {
-                string name = Path.GetFileName(entryPath);
-                if (string.IsNullOrWhiteSpace(name) ||
-                    string.Equals(name, "desktop.ini", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
+                return newVal != 0;
+            }
 
-                string normalized = NormalizePath(entryPath);
-                if (string.IsNullOrEmpty(normalized) || !seenPaths.Add(normalized))
-                {
-                    continue;
-                }
-
-                FileAttributes attrs;
-                try
-                {
-                    attrs = File.GetAttributes(normalized);
-                }
-                catch
-                {
-                    continue;
-                }
-
-                if ((attrs & (FileAttributes.Hidden | FileAttributes.System)) != 0)
-                {
-                    continue;
-                }
-
-                bool isFolder = (attrs & FileAttributes.Directory) != 0;
-                target.Add(new WidgetItem
-                {
-                    Name = name,
-                    Path = normalized,
-                    IsFolder = isFolder
-                });
+            using RegistryKey? classicKey = Registry.CurrentUser.OpenSubKey(
+                HideDesktopIconsClassicSubKey,
+                writable: false);
+            if (classicKey?.GetValue(clsidGuid) is int classicVal)
+            {
+                return classicVal != 0;
             }
         }
         catch
         {
         }
+
+        return defaultHidden;
     }
 
-    // ── Virtual Bucket, Pinned & Released Mapping Metadata ─────────────────
+    private static string SanitizeFileName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return string.Empty;
+        }
+
+        char[] invalid = Path.GetInvalidFileNameChars();
+        char[] cleaned = raw.Trim().Where(c => Array.IndexOf(invalid, c) < 0).ToArray();
+        return new string(cleaned).Trim();
+    }
+
+    // ── Virtual Bucket & Pinned Mapping Metadata ───────────────────────────
 
     public static string? GetBucket(WidgetConfig? config)
     {
@@ -478,6 +484,14 @@ public static class VirtualDesktopPartitionService
         config is { WidgetKind: WidgetKind.File } &&
         !string.IsNullOrWhiteSpace(GetBucket(config));
 
+    public static bool IsFreeDesktopWidget(WidgetConfig? config) =>
+        config is { WidgetKind: WidgetKind.File } &&
+        string.Equals(GetBucket(config), BucketFreeDesktop, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsManualOnlyBucket(string? bucketId) =>
+        string.Equals(bucketId, BucketCustom, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(bucketId, BucketFreeDesktop, StringComparison.OrdinalIgnoreCase);
+
     public static bool IsMappedToDesktop(WidgetConfig? config)
     {
         if (config is not { WidgetKind: WidgetKind.File } ||
@@ -497,7 +511,6 @@ public static class VirtualDesktopPartitionService
         {
             config.Metadata.Remove(BucketMetadataKey);
             config.Metadata.Remove(PinnedPathsMetadataKey);
-            config.Metadata.Remove(ReleasedPathsMetadataKey);
             config.Metadata.Remove(HideNativeIconsMetadataKey);
             return;
         }
@@ -507,47 +520,11 @@ public static class VirtualDesktopPartitionService
         config.Metadata[BucketMetadataKey] = resolved;
     }
 
-    public static HashSet<string> GetPinnedPaths(WidgetConfig? config) =>
-        ReadPathSetMetadata(config, PinnedPathsMetadataKey);
-
-    public static void SetPinnedPaths(WidgetConfig config, IEnumerable<string> paths) =>
-        WritePathSetMetadata(config, PinnedPathsMetadataKey, paths);
-
-    public static void ClearPinnedPaths(WidgetConfig config)
-    {
-        config.Metadata?.Remove(PinnedPathsMetadataKey);
-    }
-
-    public static HashSet<string> GetReleasedPaths(WidgetConfig? config) =>
-        ReadPathSetMetadata(config, ReleasedPathsMetadataKey);
-
-    public static void SetReleasedPaths(WidgetConfig config, IEnumerable<string> paths) =>
-        WritePathSetMetadata(config, ReleasedPathsMetadataKey, paths);
-
-    public static HashSet<string> GetAllReleasedPaths(IReadOnlyList<WidgetConfig> allWidgets)
-    {
-        var released = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (WidgetConfig widget in allWidgets)
-        {
-            if (widget.IsDisabled || !IsVirtualDesktopWidget(widget))
-            {
-                continue;
-            }
-
-            foreach (string path in GetReleasedPaths(widget))
-            {
-                released.Add(path);
-            }
-        }
-
-        return released;
-    }
-
-    private static HashSet<string> ReadPathSetMetadata(WidgetConfig? config, string key)
+    public static HashSet<string> GetPinnedPaths(WidgetConfig? config)
     {
         var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (config?.Metadata is null ||
-            !config.Metadata.TryGetValue(key, out string? raw) ||
+            !config.Metadata.TryGetValue(PinnedPathsMetadataKey, out string? raw) ||
             string.IsNullOrWhiteSpace(raw))
         {
             return result;
@@ -565,7 +542,7 @@ public static class VirtualDesktopPartitionService
         return result;
     }
 
-    private static void WritePathSetMetadata(WidgetConfig config, string key, IEnumerable<string> paths)
+    public static void SetPinnedPaths(WidgetConfig config, IEnumerable<string> paths)
     {
         config.Metadata ??= [];
         string[] normalized = paths
@@ -577,12 +554,17 @@ public static class VirtualDesktopPartitionService
 
         if (normalized.Length == 0)
         {
-            config.Metadata.Remove(key);
+            config.Metadata.Remove(PinnedPathsMetadataKey);
         }
         else
         {
-            config.Metadata[key] = string.Join('\n', normalized);
+            config.Metadata[PinnedPathsMetadataKey] = string.Join('\n', normalized);
         }
+    }
+
+    public static void ClearPinnedPaths(WidgetConfig config)
+    {
+        config.Metadata?.Remove(PinnedPathsMetadataKey);
     }
 
     public static string ClassifyDesktopItem(WidgetItem item)
@@ -623,8 +605,8 @@ public static class VirtualDesktopPartitionService
 
     /// <summary>
     /// Filters enumerated Desktop + Public Desktop items for a specific virtual desktop widget.
-    /// Excludes any items explicitly released back to the native desktop, and guarantees zero
-    /// accidental hiding for remaining items via fallback into an active "Other" box.
+    /// Guarantees zero data hiding: any desktop item whose auto-category has no active virtual widget
+    /// falls back into an active "Other" virtual widget if one exists.
     /// </summary>
     public static IReadOnlyList<WidgetItem> FilterItemsForWidget(
         WidgetConfig target,
@@ -639,11 +621,11 @@ public static class VirtualDesktopPartitionService
 
         HashSet<string> targetPinned = GetPinnedPaths(target);
         var otherPinned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var allReleased = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var activeAutoBuckets = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        var activeAutoBuckets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!IsManualOnlyBucket(targetBucket))
         {
-            targetBucket
-        };
+            activeAutoBuckets.Add(targetBucket);
+        }
 
         foreach (WidgetConfig widget in allWidgets)
         {
@@ -652,14 +634,8 @@ public static class VirtualDesktopPartitionService
                 continue;
             }
 
-            foreach (string released in GetReleasedPaths(widget))
-            {
-                allReleased.Add(released);
-            }
-
             string? siblingBucket = GetBucket(widget);
-            if (!string.IsNullOrWhiteSpace(siblingBucket) &&
-                !string.Equals(siblingBucket, BucketCustom, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(siblingBucket) && !IsManualOnlyBucket(siblingBucket))
             {
                 activeAutoBuckets.Add(siblingBucket);
             }
@@ -675,18 +651,13 @@ public static class VirtualDesktopPartitionService
             }
         }
 
-        bool isCustomBox = string.Equals(targetBucket, BucketCustom, StringComparison.OrdinalIgnoreCase);
+        bool isManualOnlyBox = IsManualOnlyBucket(targetBucket);
         bool isOtherBox = string.Equals(targetBucket, BucketOther, StringComparison.OrdinalIgnoreCase);
 
         var filtered = new List<WidgetItem>(desktopItems.Count);
         foreach (WidgetItem item in desktopItems)
         {
             string normalizedPath = NormalizePath(item.Path);
-            if (allReleased.Contains(normalizedPath))
-            {
-                continue;
-            }
-
             if (targetPinned.Contains(normalizedPath))
             {
                 filtered.Add(item);
@@ -698,7 +669,7 @@ public static class VirtualDesktopPartitionService
                 continue;
             }
 
-            if (isCustomBox)
+            if (isManualOnlyBox)
             {
                 continue;
             }
@@ -720,38 +691,9 @@ public static class VirtualDesktopPartitionService
     }
 
     /// <summary>
-    /// Computes the exact union of desktop file/folder paths displayed inside all active
-    /// virtual desktop widgets. Only paths in this set should be selectively parked off-screen.
-    /// </summary>
-    public static HashSet<string> ComputeAllVirtualizedDesktopPaths(
-        IReadOnlyList<WidgetConfig> allWidgets,
-        IReadOnlyList<WidgetItem> desktopItems)
-    {
-        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (WidgetConfig widget in allWidgets)
-        {
-            if (widget.IsDisabled || !IsVirtualDesktopWidget(widget))
-            {
-                continue;
-            }
-
-            foreach (WidgetItem item in FilterItemsForWidget(widget, allWidgets, desktopItems))
-            {
-                string normalized = NormalizePath(item.Path);
-                if (!string.IsNullOrEmpty(normalized))
-                {
-                    result.Add(normalized);
-                }
-            }
-        }
-
-        return result;
-    }
-
-    /// <summary>
     /// Virtually assigns desktop paths to <paramref name="target"/> without moving any physical file.
-    /// Removes those paths from any sibling virtual desktop widget's pinned list and from any
-    /// released-to-desktop exclusion list so each item lives cleanly in one virtual box.
+    /// Removes those paths from any sibling virtual desktop widget's pinned list so each item
+    /// lives cleanly in one virtual box (including moving between category boxes and Free Desktop).
     /// </summary>
     public static IReadOnlyList<WidgetConfig> AssignPathsToVirtualWidget(
         WidgetConfig target,
@@ -770,34 +712,18 @@ public static class VirtualDesktopPartitionService
 
         var modified = new List<WidgetConfig>();
         HashSet<string> targetPinned = GetPinnedPaths(target);
-        HashSet<string> targetReleased = GetReleasedPaths(target);
-        bool targetPinnedChanged = false;
-        bool targetReleasedChanged = false;
+        bool targetChanged = false;
         foreach (string path in normalizedIncoming)
         {
             if (targetPinned.Add(path))
             {
-                targetPinnedChanged = true;
-            }
-
-            if (targetReleased.Remove(path))
-            {
-                targetReleasedChanged = true;
+                targetChanged = true;
             }
         }
 
-        if (targetPinnedChanged)
+        if (targetChanged)
         {
             SetPinnedPaths(target, targetPinned);
-        }
-
-        if (targetReleasedChanged)
-        {
-            SetReleasedPaths(target, targetReleased);
-        }
-
-        if (targetPinnedChanged || targetReleasedChanged)
-        {
             modified.Add(target);
         }
 
@@ -810,98 +736,19 @@ public static class VirtualDesktopPartitionService
             }
 
             HashSet<string> siblingPinned = GetPinnedPaths(sibling);
-            HashSet<string> siblingReleased = GetReleasedPaths(sibling);
-            bool siblingPinnedChanged = false;
-            bool siblingReleasedChanged = false;
+            bool siblingChanged = false;
             foreach (string path in normalizedIncoming)
             {
                 if (siblingPinned.Remove(path))
                 {
-                    siblingPinnedChanged = true;
-                }
-
-                if (siblingReleased.Remove(path))
-                {
-                    siblingReleasedChanged = true;
+                    siblingChanged = true;
                 }
             }
 
-            if (siblingPinnedChanged)
+            if (siblingChanged)
             {
                 SetPinnedPaths(sibling, siblingPinned);
-            }
-
-            if (siblingReleasedChanged)
-            {
-                SetReleasedPaths(sibling, siblingReleased);
-            }
-
-            if (siblingPinnedChanged || siblingReleasedChanged)
-            {
                 modified.Add(sibling);
-            }
-        }
-
-        return modified;
-    }
-
-    /// <summary>
-    /// Releases desktop paths from all virtual boxes back to the bare Windows desktop without
-    /// moving any physical file on disk.
-    /// </summary>
-    public static IReadOnlyList<WidgetConfig> ReleasePathsToDesktop(
-        IReadOnlyList<WidgetConfig> allWidgets,
-        IEnumerable<string> paths)
-    {
-        string[] normalizedIncoming = paths
-            .Select(NormalizePath)
-            .Where(static p => !string.IsNullOrEmpty(p))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-        if (normalizedIncoming.Length == 0)
-        {
-            return [];
-        }
-
-        HashSet<string> mergedReleased = GetAllReleasedPaths(allWidgets);
-        foreach (string path in normalizedIncoming)
-        {
-            mergedReleased.Add(path);
-        }
-
-        var modified = new List<WidgetConfig>();
-        foreach (WidgetConfig widget in allWidgets)
-        {
-            if (widget.IsDisabled || !IsVirtualDesktopWidget(widget))
-            {
-                continue;
-            }
-
-            HashSet<string> pinned = GetPinnedPaths(widget);
-            bool changed = false;
-            foreach (string path in normalizedIncoming)
-            {
-                if (pinned.Remove(path))
-                {
-                    changed = true;
-                }
-            }
-
-            if (changed)
-            {
-                SetPinnedPaths(widget, pinned);
-            }
-
-            HashSet<string> currentReleased = GetReleasedPaths(widget);
-            if (!currentReleased.SetEquals(mergedReleased))
-            {
-                SetReleasedPaths(widget, mergedReleased);
-                changed = true;
-            }
-
-            if (changed)
-            {
-                modified.Add(widget);
             }
         }
 
@@ -942,8 +789,7 @@ public static class VirtualDesktopPartitionService
         WidgetConfig config,
         LocalizationService localization,
         Action<string?> onSelectBucket,
-        Action onClearPinned,
-        Action? onResyncParkedIcons = null)
+        Action onClearPinned)
     {
         bool zh = IsChineseUi(localization);
         string? currentBucket = GetBucket(config);
@@ -984,17 +830,6 @@ public static class VirtualDesktopPartitionService
             };
             clearPinnedItem.Click += (_, _) => onClearPinned();
             sub.Items.Add(clearPinnedItem);
-        }
-
-        if (onResyncParkedIcons is not null && !string.IsNullOrWhiteSpace(currentBucket))
-        {
-            var resyncItem = new MenuFlyoutItem
-            {
-                Text = GetResyncParkedIconsLabel(localization),
-                Icon = new FontIcon { Glyph = "\uE72C" }
-            };
-            resyncItem.Click += (_, _) => onResyncParkedIcons();
-            sub.Items.Add(resyncItem);
         }
 
         return sub;

@@ -118,9 +118,17 @@ public sealed class VirtualDesktopPartitionServiceTests
     }
 
     [Fact]
-    public void ReleasePathsToDesktop_ExcludesItemFromAllVirtualBoxesAndAllowsReassignBack()
+    public void FreeDesktopBucket_HoldsOnlyAssignedItemsAndExcludesThemFromCategoryBoxes()
     {
         var (desktopPath, _) = FileService.GetDesktopPaths();
+        var freeDesktopWidget = new WidgetConfig
+        {
+            Id = "w-free",
+            WidgetKind = WidgetKind.File,
+            MappedFolderPath = desktopPath
+        };
+        VirtualDesktopPartitionService.SetBucket(freeDesktopWidget, VirtualDesktopPartitionService.BucketFreeDesktop);
+
         var docsWidget = new WidgetConfig
         {
             Id = "w-docs",
@@ -137,65 +145,43 @@ public sealed class VirtualDesktopPartitionServiceTests
         };
         VirtualDesktopPartitionService.SetBucket(otherWidget, VirtualDesktopPartitionService.BucketOther);
 
+        Assert.True(VirtualDesktopPartitionService.IsFreeDesktopWidget(freeDesktopWidget));
+        Assert.False(VirtualDesktopPartitionService.IsFreeDesktopWidget(docsWidget));
+
         string keepPath = Path.Combine(desktopPath, "KeepInBox.pdf");
-        string releasePath = Path.Combine(desktopPath, "BackToDesktop.docx");
-        WidgetConfig[] allWidgets = [docsWidget, otherWidget];
+        string freePath = Path.Combine(desktopPath, "OnFreeDesktop.docx");
+        WidgetConfig[] allWidgets = [freeDesktopWidget, docsWidget, otherWidget];
         WidgetItem[] items =
         [
             new() { Name = "KeepInBox.pdf", Path = keepPath, IsFolder = false },
-            new() { Name = "BackToDesktop.docx", Path = releasePath, IsFolder = false }
+            new() { Name = "OnFreeDesktop.docx", Path = freePath, IsFolder = false }
         ];
 
-        VirtualDesktopPartitionService.ReleasePathsToDesktop(allWidgets, [releasePath]);
+        // Initially Free Desktop contains no desktop files (only system icons at runtime).
+        Assert.Empty(VirtualDesktopPartitionService.FilterItemsForWidget(freeDesktopWidget, allWidgets, items));
+        Assert.Equal(2, VirtualDesktopPartitionService.FilterItemsForWidget(docsWidget, allWidgets, items).Count);
 
-        IReadOnlyList<WidgetItem> docsAfterRelease =
+        // Moving an item to Free Desktop removes it from Documents without moving physical files.
+        VirtualDesktopPartitionService.AssignPathsToVirtualWidget(freeDesktopWidget, allWidgets, [freePath]);
+
+        IReadOnlyList<WidgetItem> docsAfterMove =
             VirtualDesktopPartitionService.FilterItemsForWidget(docsWidget, allWidgets, items);
-        Assert.Single(docsAfterRelease);
-        Assert.Equal("KeepInBox.pdf", docsAfterRelease[0].Name);
+        Assert.Single(docsAfterMove);
+        Assert.Equal("KeepInBox.pdf", docsAfterMove[0].Name);
+
+        IReadOnlyList<WidgetItem> freeAfterMove =
+            VirtualDesktopPartitionService.FilterItemsForWidget(freeDesktopWidget, allWidgets, items);
+        Assert.Single(freeAfterMove);
+        Assert.Equal("OnFreeDesktop.docx", freeAfterMove[0].Name);
 
         Assert.Empty(VirtualDesktopPartitionService.FilterItemsForWidget(otherWidget, allWidgets, items));
 
-        HashSet<string> virtualizedPaths =
-            VirtualDesktopPartitionService.ComputeAllVirtualizedDesktopPaths(allWidgets, items);
-        Assert.Contains(keepPath, virtualizedPaths);
-        Assert.DoesNotContain(releasePath, virtualizedPaths);
-
-        // Dragging the released desktop file back into any virtual box restores it to virtual management.
-        VirtualDesktopPartitionService.AssignPathsToVirtualWidget(otherWidget, allWidgets, [releasePath]);
+        // Dragging it back from Free Desktop to Other reassigns cleanly.
+        VirtualDesktopPartitionService.AssignPathsToVirtualWidget(otherWidget, allWidgets, [freePath]);
+        Assert.Empty(VirtualDesktopPartitionService.FilterItemsForWidget(freeDesktopWidget, allWidgets, items));
         IReadOnlyList<WidgetItem> otherAfterReassign =
             VirtualDesktopPartitionService.FilterItemsForWidget(otherWidget, allWidgets, items);
         Assert.Single(otherAfterReassign);
-        Assert.Equal("BackToDesktop.docx", otherAfterReassign[0].Name);
-
-        HashSet<string> virtualizedAfterReassign =
-            VirtualDesktopPartitionService.ComputeAllVirtualizedDesktopPaths(allWidgets, items);
-        Assert.Contains(releasePath, virtualizedAfterReassign);
-    }
-
-    [Fact]
-    public void VirtualDesktopIconParkingInterop_ComputesSafeOffScreenAndClampedRestorePoints()
-    {
-        DesktopIconPoint park = VirtualDesktopIconParkingInterop.ComputeParkCoordinate(0, 0, 2560, 1440);
-        Assert.True(VirtualDesktopIconParkingInterop.IsPointOffScreen(park, 0, 0, 2560, 1440));
-        Assert.InRange(park.X, 10000, 30000);
-        Assert.InRange(park.Y, 10000, 30000);
-
-        DesktopIconPoint validOriginal = VirtualDesktopIconParkingInterop.ClampRestoreCoordinate(
-            new DesktopIconPoint(420, 300),
-            0,
-            0,
-            2560,
-            1440);
-        Assert.Equal(new DesktopIconPoint(420, 300), validOriginal);
-
-        DesktopIconPoint staleOffScreen = VirtualDesktopIconParkingInterop.ClampRestoreCoordinate(
-            new DesktopIconPoint(12560, 11440),
-            0,
-            0,
-            2560,
-            1440);
-        Assert.False(VirtualDesktopIconParkingInterop.IsPointOffScreen(staleOffScreen, 0, 0, 2560, 1440));
-        Assert.InRange(staleOffScreen.X, 24, 2464);
-        Assert.InRange(staleOffScreen.Y, 24, 1344);
+        Assert.Equal("OnFreeDesktop.docx", otherAfterReassign[0].Name);
     }
 }
