@@ -1804,6 +1804,10 @@ public sealed partial class FileSurfaceContent :
         try
         {
             _activeDragSourcePaths = result.SourcePaths.ToArray();
+            if (ViewModel.IsVirtualDesktopPartitionAtRoot && _activeDragSourcePaths.Length > 0)
+            {
+                VirtualDesktopPartitionService.BeginOutboundDragUnhide(_activeDragSourcePaths);
+            }
             _activeDragHasStorageItems = result.HasStorageItems;
             bool isProtectedCopyOnly = FileItemDragPackage.IsProtectedCopyOnlySource(result) ||
                 (!WindowsCompatibilityService.IsWindows11OrLater && !result.UsesNativeShellDataObject);
@@ -1964,6 +1968,11 @@ public sealed partial class FileSurfaceContent :
         _activeDragStartedFromStackPopover = false;
         _activeDragSessionId = null;
 
+        if (movedPaths.Length > 0)
+        {
+            VirtualDesktopPartitionService.EndOutboundDragUnhide(movedPaths);
+        }
+
         App.Log(
             $"[DragProtocol] stage=SourceCompleted widget={WidgetId} " +
             $"session={FormatDragSessionId(dragSessionId)} " +
@@ -1993,7 +2002,36 @@ public sealed partial class FileSurfaceContent :
         {
             if (launchedFromCompletedDrag || alreadyConsumedByLaunch || _isDisposed)
             {
+                if (ViewModel.IsVirtualDesktopPartitionAtRoot && movedPaths.Length > 0)
+                {
+                    App.Current?.WidgetManager?.ScheduleSyncVirtualDesktopHiddenFiles(delayMs: 120);
+                }
                 return;
+            }
+
+            if (ViewModel.IsVirtualDesktopPartitionAtRoot &&
+                !claimedBySameWidget &&
+                !claimedByOtherDeskBoxWidget &&
+                !handledAsStackMembership &&
+                movedPaths.Length > 0)
+            {
+                if (!releaseSnapshot.EscapePressed && releaseSnapshot.IsDesktopShellView)
+                {
+                    string[] desktopMoved = movedPaths
+                        .Where(VirtualDesktopPartitionService.IsDesktopDirectChild)
+                        .ToArray();
+                    if (desktopMoved.Length > 0 && App.Current?.WidgetManager is { } virtualManager)
+                    {
+                        _ = virtualManager.ReleaseItemsToNativeDesktopAsync(
+                            desktopMoved,
+                            new DesktopIconPoint(
+                                releaseSnapshot.CursorPoint.X,
+                                releaseSnapshot.CursorPoint.Y));
+                        return;
+                    }
+                }
+
+                App.Current?.WidgetManager?.ScheduleSyncVirtualDesktopHiddenFiles(delayMs: 140);
             }
 
             bool allowReleaseRecovery = ShouldRecoverUnhandledSourceDrop(

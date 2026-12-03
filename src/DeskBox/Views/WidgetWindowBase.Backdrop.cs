@@ -86,12 +86,8 @@ public abstract partial class WidgetWindowBase
         }
 
         bool isDark = RootElement.ActualTheme == ElementTheme.Dark;
-        double surfaceOpacity = UseTransparentFreeSurface
-            ? 0.0
-            : Math.Clamp(WidgetOpacity, 0.0, 1.0);
-        string requestedMaterialType = UseTransparentFreeSurface
-            ? SettingsService.WidgetMaterialTypeSolid
-            : SettingsService.Settings.WidgetMaterialType;
+        double surfaceOpacity = Math.Clamp(WidgetOpacity, 0.0, 1.0);
+        string requestedMaterialType = SettingsService.Settings.WidgetMaterialType;
         string materialType = WindowsCompatibilityService.ResolveWidgetMaterialType(
             requestedMaterialType);
         double effectiveCornerRadius = GetCornerRadiusFromPreference();

@@ -879,7 +879,6 @@ public sealed partial class ContentWidgetWindow
         VirtualDesktopPartitionService.SetBucket(_config, bucketId);
         SettingsService.UpdateWidget(_config);
         _ = SettingsService.SaveAsync();
-        ApplyBackdropPreference();
         if (CurrentContent is FileWidgetContentAdapter fileSurface)
         {
             _ = fileSurface.ViewModel.RefreshFolderContentsAsync();
@@ -887,6 +886,7 @@ public sealed partial class ContentWidgetWindow
         if (App.Current.WidgetManager is { } manager)
         {
             _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: _config.Id);
+            manager.ScheduleSyncVirtualDesktopHiddenFiles(delayMs: 80);
         }
     }
 
@@ -902,6 +902,7 @@ public sealed partial class ContentWidgetWindow
         if (App.Current.WidgetManager is { } manager)
         {
             _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: _config.Id);
+            manager.ScheduleSyncVirtualDesktopHiddenFiles(delayMs: 80);
         }
     }
 

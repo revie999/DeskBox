@@ -592,10 +592,7 @@ public sealed partial class FileSurfaceContent
         }
 
         string[] paths = targetItems
-            .Where(static item =>
-                item is not WidgetStackItem &&
-                !string.IsNullOrWhiteSpace(item.Path) &&
-                !VirtualDesktopPartitionService.IsVirtualSystemIconPath(item.Path))
+            .Where(static item => item is not WidgetStackItem && !string.IsNullOrWhiteSpace(item.Path))
             .Select(static item => item.Path)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -629,19 +626,16 @@ public sealed partial class FileSurfaceContent
 
         flyout.Items.Add(new MenuFlyoutSeparator());
         flyout.Items.Add(moveSub);
-        if (!VirtualDesktopPartitionService.IsFreeDesktopWidget(ViewModel.Config))
-        {
-            flyout.Items.Add(
-                VirtualDesktopPartitionService.BuildReleaseToDesktopMenuItem(
-                    _localizationService,
-                    () =>
+        flyout.Items.Add(
+            VirtualDesktopPartitionService.BuildReleaseToDesktopMenuItem(
+                _localizationService,
+                () =>
+                {
+                    if (App.Current?.WidgetManager is { } manager)
                     {
-                        if (App.Current?.WidgetManager is { } manager)
-                        {
-                            _ = manager.MoveItemsToFreeDesktopAsync(paths);
-                        }
-                    }));
-        }
+                        _ = manager.ReleaseItemsToNativeDesktopAsync(paths);
+                    }
+                }));
     }
 
     private FileItemMenuActions CreateFileItemMenuActions()
@@ -1542,8 +1536,8 @@ public sealed partial class FileSurfaceContent
                         _ = ViewModel.RefreshFolderContentsAsync();
                         if (App.Current?.WidgetManager is { } manager)
                         {
-                            manager.RefreshWidgetBackdrop(ViewModel.Config.Id);
                             _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: ViewModel.Config.Id);
+                            manager.ScheduleSyncVirtualDesktopHiddenFiles(delayMs: 80);
                         }
                     },
                     () =>
@@ -1555,6 +1549,7 @@ public sealed partial class FileSurfaceContent
                         if (App.Current?.WidgetManager is { } manager)
                         {
                             _ = manager.RefreshAllVirtualDesktopWidgetsAsync(excludeWidgetId: ViewModel.Config.Id);
+                            manager.ScheduleSyncVirtualDesktopHiddenFiles(delayMs: 80);
                         }
                     }));
 

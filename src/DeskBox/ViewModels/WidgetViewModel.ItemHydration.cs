@@ -134,32 +134,7 @@ public partial class WidgetViewModel
                     Config,
                     _settingsService.Settings.WidgetLayout.Widgets,
                     items);
-
-                if (VirtualDesktopPartitionService.IsFreeDesktopWidget(Config))
-                {
-                    string? sysDir = VirtualDesktopPartitionService.EnsureVirtualSystemIconsDirectory(
-                        App.Current?.LocalizationService);
-                    if (!string.IsNullOrWhiteSpace(sysDir))
-                    {
-                        FolderEnumerationResult sysResult = await Task.Run(
-                            () => _fileService.EnumerateDirectoryForRefreshAsync(
-                                sysDir,
-                                hideShortcutArrowOverlay: true,
-                                showImageFilesAsIcons: _showImageFilesAsIcons,
-                                showFileExtensions: false,
-                                hideShortcutExtensionWhenShowingFileExtensions: true,
-                                loadIcons: false,
-                                loadFolderItemCounts: false),
-                            cancellationToken).WaitAsync(cancellationToken);
-                        if (FolderSnapshotStatusPolicy.IsSuccessful(sysResult.Status) &&
-                            sysResult.Items.Count > 0)
-                        {
-                            items = sysResult.Items
-                                .Concat(items)
-                                .ToList();
-                        }
-                    }
-                }
+                App.Current?.WidgetManager?.ScheduleSyncVirtualDesktopHiddenFiles();
             }
         }
         else

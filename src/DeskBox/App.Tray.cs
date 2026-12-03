@@ -231,17 +231,7 @@ public partial class App
                         VirtualDesktopPartitionService.BucketCustom);
                 }
             }),
-            () => RunTrayMenuActionAsync(async () =>
-            {
-                if (WidgetManager is not null)
-                {
-                    await WidgetManager.ToggleNativeDesktopIconsForVirtualModeAsync();
-                }
-                else
-                {
-                    VirtualDesktopPartitionService.ToggleNativeDesktopIconsVisible();
-                }
-            }),
+            onToggleNativeDesktopIcons: null,
             onDissolveVirtualBoxes: WidgetManager?.HasAnyVirtualDesktopWidget() == true
                 ? () => RunTrayMenuActionAsync(async () =>
                 {

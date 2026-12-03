@@ -151,8 +151,6 @@ public abstract partial class WidgetWindowBase : Window
 
     protected virtual bool IsWindowVisibleForBackdrop => true;
 
-    protected virtual bool UseTransparentFreeSurface => false;
-
     /// <summary>The root XAML element (typically RootGrid).</summary>
     protected abstract FrameworkElement RootElement { get; }
 
